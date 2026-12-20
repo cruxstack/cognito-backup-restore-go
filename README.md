@@ -16,19 +16,24 @@ pool to a JSON file and restores them into a pool.
 
 `backup` pages through `ListUsers` and writes each user record (username,
 attributes, status and dates) to a JSON array. `restore` reads that array
-and calls `AdminCreateUser` with each user's username and attributes. A user
-that can't be created, such as one that already exists, is logged, and the
-command exits non-zero after trying the rest.
+and calls `AdminCreateUser` with each user's username and attributes, minus
+the ones Cognito sets itself (`sub`, `identities`). A user that can't be
+created, such as one that already exists, is logged, and the command exits
+non-zero after trying the rest. In pools that use email or phone as the
+username, where `ListUsers` returns the `sub` instead, the user's email, or
+else phone number, becomes the username. Federated users are skipped: Cognito
+adds them back when they next sign in through their provider.
 
 Only usernames and attributes are restored. Passwords, which Cognito doesn't
-export, statuses, groups and MFA settings aren't. Restored users get a
-temporary password from Cognito, and Cognito's invitation message isn't
-suppressed.
+export, statuses, groups and MFA settings aren't. Cognito gives restored users
+a new `sub` and a temporary password, and sends no invitation message: set
+their passwords or resend invitations afterward.
 
 With `--shard i/n`, `backup` fetches only the users whose `sub` starts with
-the hex digits assigned to shard `i`, so `n` runners can each back up part of
-a pool. Each shard writes its own file, with the shard index added to the
-name: `backup.json` becomes `backup-2.json`. Use at most 16 shards.
+the hex prefixes assigned to shard `i`, so `n` runners can each back up part
+of a pool. Each shard writes its own file, with the shard index added to the
+name: `backup.json` becomes `backup-2.json`. A shard with no users writes
+`[]`.
 
 ## Usage
 

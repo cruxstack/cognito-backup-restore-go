@@ -15,8 +15,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider/types"
 )
 
-// hexChars are the possible first characters of a UUID sub attribute
-var hexChars = []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"}
+// maxShards keeps sub prefixes within the first 8 hex digits of a sub.
+const maxShards = 1 << 32
 
 // parseShard parses a shard string like "1/3" into index and total
 func parseShard(shard string) (index, total int, err error) {
@@ -35,8 +35,8 @@ func parseShard(shard string) (index, total int, err error) {
 		return 0, 0, fmt.Errorf("failed to parse shard total: %w", err)
 	}
 
-	if total < 1 {
-		return 0, 0, fmt.Errorf("failed to parse shard: total must be at least 1, got %d", total)
+	if total < 1 || int64(total) > maxShards {
+		return 0, 0, fmt.Errorf("failed to parse shard: total must be between 1 and %d, got %d", int64(maxShards), total)
 	}
 
 	if index < 1 || index > total {
@@ -46,18 +46,19 @@ func parseShard(shard string) (index, total int, err error) {
 	return index, total, nil
 }
 
-// getHexPrefixesForShard returns the hex prefixes that belong to a given shard
-// For example, with 3 shards:
-//   - shard 1/3: ["0", "1", "2", "3", "4", "5"]
-//   - shard 2/3: ["6", "7", "8", "9", "a"]
-//   - shard 3/3: ["b", "c", "d", "e", "f"]
+// getHexPrefixesForShard deals sub prefixes to shards round-robin. Prefixes
+// get longer as the shard count grows past 16, 256 and so on, so every shard
+// gets at least one. With 3 shards, shard 1/3 gets 0, 3, 6, 9, c and f.
 func getHexPrefixesForShard(shardIndex, totalShards int) []string {
+	width, count := 1, int64(16)
+	for count < int64(totalShards) {
+		width++
+		count *= 16
+	}
+
 	var prefixes []string
-	for i, hex := range hexChars {
-		// Assign hex char to shard using modulo
-		if (i % totalShards) == (shardIndex - 1) {
-			prefixes = append(prefixes, hex)
-		}
+	for i := int64(shardIndex - 1); i < count; i += int64(totalShards) {
+		prefixes = append(prefixes, fmt.Sprintf("%0*x", width, i))
 	}
 	return prefixes
 }
@@ -141,16 +142,29 @@ func BackupUsers(poolId, outPath, shard string) error {
 		}
 	}
 
-	data, err := json.MarshalIndent(allUsers, "", "  ")
+	if err := writeUsers(outPath, allUsers); err != nil {
+		return err
+	}
+
+	slog.Info("backup complete", "pool_id", poolId, "user_count", len(allUsers), "output", outPath)
+
+	return nil
+}
+
+// writeUsers writes users as a JSON array, [] when there are none.
+func writeUsers(path string, users []types.UserType) error {
+	if users == nil {
+		users = []types.UserType{}
+	}
+
+	data, err := json.MarshalIndent(users, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal users: %w", err)
 	}
 
-	if err := os.WriteFile(outPath, data, 0644); err != nil {
+	if err := os.WriteFile(path, data, 0644); err != nil {
 		return fmt.Errorf("failed to write file: %w", err)
 	}
-
-	slog.Info("backup complete", "pool_id", poolId, "user_count", len(allUsers), "output", outPath)
 
 	return nil
 }

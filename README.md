@@ -1,123 +1,107 @@
-# Cognito Backup Restore
+# cognito-backup-restore-go
 
-## What
+A command-line tool, `cbr`, that backs up the users of an Amazon Cognito user
+pool to a JSON file and restores them into a pool.
 
-A CLI tool for backing up and restoring AWS Cognito user pool data.
+## Features
 
-## Why
+- Back up every user in a user pool, with their attributes, to one JSON file
+- Restore users from a backup into the same pool or another one
+- List the user pools in an account to find a pool ID
+- Split a large backup into shards that run in parallel with no coordination
+- Uses the standard AWS credential chain: environment, profiles, SSO or a role
+- Prebuilt binaries for Linux, macOS and Windows
 
-AWS Cognito doesn't provide built-in backup/restore functionality. This tool
-lets you:
+## How it works
 
-- **Back up user data** from any Cognito user pool to a JSON file
-- **Restore users** to a pool from a backup file
-- **List user pools** in your AWS account for discovery
+`backup` pages through `ListUsers` and writes each user record (username,
+attributes, status and dates) to a JSON array. `restore` reads that array
+and calls `AdminCreateUser` with each user's username and attributes. A user
+that can't be created, such as one that already exists, is logged, and the
+command exits non-zero after trying the rest.
+
+Only usernames and attributes are restored. Passwords, which Cognito doesn't
+export, statuses, groups and MFA settings aren't. Restored users get a
+temporary password from Cognito, and Cognito's invitation message isn't
+suppressed.
+
+With `--shard i/n`, `backup` fetches only the users whose `sub` starts with
+the hex digits assigned to shard `i`, so `n` runners can each back up part of
+a pool. Each shard writes its own file, with the shard index added to the
+name: `backup.json` becomes `backup-2.json`. Use at most 16 shards.
 
 ## Usage
 
-### Installation
+Download the binary for your platform from the
+[latest release](https://github.com/cruxstack/cognito-backup-restore-go/releases/latest),
+for example with the GitHub CLI:
 
-Download a pre-built binary from the
-[releases page](https://github.com/cruxstack/cognito-backup-restore-go/releases),
-or build from source:
-
-```bash
-go build -o cbr .
+```sh
+gh release download -R cruxstack/cognito-backup-restore-go -p '*_linux_amd64' -O cbr
+chmod +x cbr
 ```
 
-### Prerequisites
+Or build it from source with `go build -o cbr .`. It needs AWS credentials
+and a region, from the environment or a profile.
 
-- Valid AWS credentials configured (via environment, shared credentials, or IAM role)
-- IAM permissions: `cognito-idp:ListUserPools`, `cognito-idp:ListUsers`, `cognito-idp:AdminCreateUser`
-
-### Commands
-
-**List user pools**
-
-```bash
+```sh
+# list user pools
 cbr list
+
+# back up a pool
+cbr backup --pool-id us-east-1_EXAMPLE --out backup.json
+
+# back up in 3 parallel jobs: backup-1.json, backup-2.json and backup-3.json
+cbr backup --pool-id us-east-1_EXAMPLE --shard 1/3 --out backup.json
+cbr backup --pool-id us-east-1_EXAMPLE --shard 2/3 --out backup.json
+cbr backup --pool-id us-east-1_EXAMPLE --shard 3/3 --out backup.json
+
+# restore a backup, one file per shard
+cbr restore --pool-id us-east-1_EXAMPLE --in backup.json
 ```
 
-**Back up users**
+## Configuration
 
-```bash
-cbr backup --pool-id <POOL-ID> --out <FILE-PATH>
+`backup` flags:
+
+| Flag              | Description                           | Default       |
+| ----------------- | ------------------------------------- | ------------- |
+| `--pool-id`, `-p` | User pool ID.                         | required      |
+| `--out`, `-o`     | Output file.                          | `backup.json` |
+| `--shard`         | Shard index and total, such as `1/3`. | unset         |
+
+`restore` flags:
+
+| Flag              | Description   | Default       |
+| ----------------- | ------------- | ------------- |
+| `--pool-id`, `-p` | User pool ID. | required      |
+| `--in`, `-i`      | Backup file.  | `backup.json` |
+
+`list` takes no flags. AWS settings come from the usual variables, such as
+`AWS_PROFILE` and `AWS_REGION`.
+
+## Permissions
+
+| Command   | IAM action                    |
+| --------- | ----------------------------- |
+| `list`    | `cognito-idp:ListUserPools`   |
+| `backup`  | `cognito-idp:ListUsers`       |
+| `restore` | `cognito-idp:AdminCreateUser` |
+
+## Development
+
+You need Go (the version in `go.mod`).
+
+```sh
+go build -o cbr .            # local build
+./build/build.sh v1.0.0      # release binaries for every platform, in dist/
+go vet ./... && gofmt -l .   # checks CI runs
 ```
 
-| Flag        | Description                                              | Default       |
-| ----------- | -------------------------------------------------------- | ------------- |
-| `--pool-id` | The Cognito user pool ID                                 | **required**  |
-| `--out`     | Output file path for the backup                          | `backup.json` |
-| `--shard`   | Deterministic shard index/total (e.g., `1/3`, `2/3`)     | *(optional)*  |
+Pull request titles follow
+[Conventional Commits](https://www.conventionalcommits.org/). Each merge to
+`main` is tagged and released with binaries for every platform.
 
-**Sharded backups**
+## License
 
-For large user pools, you can run backups in parallel across multiple CI runners
-using the `--shard` flag.
-
-```bash
-# Run 3 parallel backup jobs
-cbr backup --pool-id us-east-1_xxx --shard 1/3 --out backup.json  # outputs backup-1.json
-cbr backup --pool-id us-east-1_xxx --shard 2/3 --out backup.json  # outputs backup-2.json
-cbr backup --pool-id us-east-1_xxx --shard 3/3 --out backup.json  # outputs backup-3.json
-```
-
-Sharding uses the user's `sub` attribute (UUID) prefix to deterministically
-partition users. Each shard only fetches its portion of users from AWS, enabling
-true parallel execution without coordination between runners. The output
-filename is automatically suffixed with the shard index.
-
-**Restore users**
-
-```bash
-cbr restore --pool-id <POOL-ID> --in <FILE-PATH>
-```
-
-| Flag        | Description                      | Default       |
-| ----------- | -------------------------------- | ------------- |
-| `--pool-id` | The Cognito user pool ID         | **required**  |
-| `--in`      | Input file path for the backup   | `backup.json` |
-
----
-
-# Development
-
-## Project Structure
-
-```
-├── cmd/                  # CLI command definitions
-│   ├── backup.go
-│   ├── list.go
-│   ├── restore.go
-│   └── root.go
-├── internal/cognito/     # AWS Cognito client and operations
-│   ├── backup.go
-│   ├── client.go
-│   ├── list.go
-│   └── restore.go
-├── build/                # Build scripts
-└── main.go               # Entrypoint
-```
-
-## Building
-
-```bash
-# Local build
-go build -o cbr .
-
-# Cross-platform builds (for releases)
-./build/build.sh v1.0.0
-```
-
-## Testing
-
-```bash
-go test ./...
-```
-
-## Linting
-
-```bash
-go vet ./...
-gofmt -l .
-```
+Apache-2.0. See [LICENSE](LICENSE).

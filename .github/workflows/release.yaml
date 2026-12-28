@@ -23,7 +23,7 @@ jobs:
       - name: Install Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.24'
+          go-version-file: go.mod
       - name: Build Artifacts
         run: build/build.sh "${{ steps.tag_version.outputs.tag }}"
       - name: Create Release
